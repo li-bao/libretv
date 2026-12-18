@@ -54,7 +54,10 @@ jobs:
           done
 
           # 1. Unauthenticated protected APIs must reject with 401
-          for ep in "/moontv/api/search?q=test" "/moontv/api/live/stream?url=https%3A%2F%2Fexample.com%2Fa.m3u8" "/moontv/api/proxy?url=https%3A%2F%2Fexample.com%2Fa.m3u8"; do
+          c_search=$(curl -s -o /dev/null -w "%{http_code}" -X POST "http://127.0.0.1:8080/moontv/api/search" -H 'Content-Type: application/json' -d '{"wd":"test","sources":[]}')
+          echo "Unauth POST /moontv/api/search -> $c_search"
+          [ "$c_search" = "401" ]
+          for ep in "/moontv/api/live/stream?url=https%3A%2F%2Fexample.com%2Fa.m3u8" "/moontv/api/proxy?url=https%3A%2F%2Fexample.com%2Fa.m3u8"; do
             c=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:8080$ep")
             echo "Unauth $ep -> $c"
             [ "$c" = "401" ]
