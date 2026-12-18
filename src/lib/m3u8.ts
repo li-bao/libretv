@@ -6,14 +6,25 @@
  * 从根本上修复旧版「重写分片丢失鉴权参数导致 401」的问题。
  */
 
+import { withBasePath } from './base-path';
+
 /** 点播代理地址（查询串形式，路径形式会被 EdgeOne 等网关的 URL 归一化破坏，见 proxy-handlers.ts） */
-export const PROXY_BASE = '/api/proxy?url=';
+export const getProxyBase = () => withBasePath('/api/proxy?url=');
+export const PROXY_BASE = getProxyBase();
 /** 直播流代理地址（查询串形式） */
-export const LIVE_STREAM_BASE = '/api/live/stream?url=';
+export const getLiveStreamBase = () => withBasePath('/api/live/stream?url=');
+export const LIVE_STREAM_BASE = getLiveStreamBase();
 
 /** URI 已是本站代理地址（新旧两种形式：/api/proxy/…、/api/proxy?url=…、/api/live/stream/…、/api/live/stream?url=…）时不再二次改写 */
 export function isProxiedUri(uri: string): boolean {
-  return uri.startsWith('/api/proxy') || uri.startsWith('/api/live/stream');
+  const proxyPrefix = withBasePath('/api/proxy');
+  const livePrefix = withBasePath('/api/live/stream');
+  return (
+    uri.startsWith('/api/proxy') ||
+    uri.startsWith('/api/live/stream') ||
+    uri.startsWith(proxyPrefix) ||
+    uri.startsWith(livePrefix)
+  );
 }
 
 /**
@@ -44,7 +55,7 @@ export function rewriteM3u8(
   content: string,
   baseUrl: string,
   depth = 0,
-  prefix: string = PROXY_BASE
+  prefix: string = getProxyBase()
 ): string {
   if (depth > 5) return content;
   const lines = content.split('\n');

@@ -1,0 +1,12 @@
+{
+  "rewrites": [
+    {
+      "source": "/moontv",
+      "destination": "https://YOUR_LIBRETV_PROJECT.vercel.app/moontv"
+    },
+    {
+      "source": "/moontv/:path*",
+      "destination": "https://YOUR_LIBRETV_PROJECT.vercel.app/moontv/:path*"
+    }
+  ]
+}

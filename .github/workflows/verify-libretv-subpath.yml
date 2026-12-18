@@ -1,0 +1,128 @@
+name: Verify LibreTV Subpath Build and E2E
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      NEXT_PUBLIC_BASE_PATH: /moontv
+      PASSWORD: TestStrong!Pass2026#LibreTV
+      PROXY_SECRET: TestProxySecret!2026#LibreTVKey
+      COOKIE_SECURE: 'false'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run unit tests (Vitest)
+        run: npm test
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Start production server and run HTTP E2E + security + HLS checks
+        run: |
+          PORT=8080 npm start > /tmp/libretv.log 2>&1 &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID 2>/dev/null || true" EXIT
+
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/moontv/api/status || true)
+            if [ "$code" = "200" ]; then
+              echo "Server ready"
+              break
+            fi
+            sleep 1
+          done
+
+          # 1. Unauthenticated protected APIs must reject with 401
+          for ep in "/moontv/api/search?q=test" "/moontv/api/live/stream?url=https%3A%2F%2Fexample.com%2Fa.m3u8" "/moontv/api/proxy?url=https%3A%2F%2Fexample.com%2Fa.m3u8"; do
+            c=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:8080$ep")
+            echo "Unauth $ep -> $c"
+            [ "$c" = "401" ]
+          done
+
+          # 2. Manifest subpath & icons
+          manifest=$(curl -sf http://127.0.0.1:8080/moontv/manifest.webmanifest)
+          echo "$manifest" | grep -q '"start_url":"/moontv/"'
+          echo "$manifest" | grep -q '"scope":"/moontv/"'
+          echo "$manifest" | grep -q '"/moontv/icons/icon-192.png"'
+
+          # 3. Rate limit test on /moontv/api/auth
+          for i in $(seq 1 10); do
+            c=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8080/moontv/api/auth \
+              -H 'Content-Type: application/json' \
+              -H 'X-Forwarded-For: 10.0.0.1' \
+              -d '{"password":"wrong"}')
+            [ "$c" = "401" ] || { echo "Expected 401 on attempt $i, got $c"; exit 1; }
+          done
+          rate_c=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8080/moontv/api/auth \
+            -H 'Content-Type: application/json' \
+            -H 'X-Forwarded-For: 10.0.0.1' \
+            -d '{"password":"wrong"}')
+          echo "11th attempt status: $rate_c"
+          [ "$rate_c" = "429" ]
+
+          # 4. Valid login sets HttpOnly cookie scoped to Path=/moontv
+          cookie_hdr=$(curl -s -D - -o /dev/null -c /tmp/cookies.txt -X POST http://127.0.0.1:8080/moontv/api/auth \
+            -H 'Content-Type: application/json' \
+            -H 'X-Forwarded-For: 10.0.0.2' \
+            -d "{\"password\":\"$PASSWORD\"}" | tr -d '\r' | grep -i '^set-cookie:')
+          echo "Set-Cookie: $cookie_hdr"
+          echo "$cookie_hdr" | grep -qi 'ltv_session='
+          echo "$cookie_hdr" | grep -qi 'HttpOnly'
+          echo "$cookie_hdr" | grep -qi 'Path=/moontv'
+
+          # 5. Status exposes version 2.24.3 and never leaks PASSWORD or PROXY_SECRET
+          status_json=$(curl -sf -b /tmp/cookies.txt http://127.0.0.1:8080/moontv/api/status)
+          echo "$status_json" | grep -q '2.24.3'
+          ! echo "$status_json" | grep -q "$PASSWORD"
+          ! echo "$status_json" | grep -q "$PROXY_SECRET"
+
+          # 6. SSRF protection must block localhost and metadata IP (403)
+          for bad in "http%3A%2F%2F127.0.0.1%3A8080%2F" "http%3A%2F%2F169.254.169.254%2Flatest%2Fmeta-data%2F"; do
+            c1=$(curl -s -b /tmp/cookies.txt -o /dev/null -w "%{http_code}" "http://127.0.0.1:8080/moontv/api/proxy?url=$bad")
+            c2=$(curl -s -b /tmp/cookies.txt -o /dev/null -w "%{http_code}" "http://127.0.0.1:8080/moontv/api/live/stream?url=$bad")
+            echo "SSRF $bad -> proxy=$c1 live=$c2"
+            [ "$c1" = "403" ] && [ "$c2" = "403" ]
+          done
+
+          # 7. Legal public HLS test stream via /moontv/api/proxy and /moontv/api/live/stream
+          mux_url="https%3A%2F%2Ftest-streams.mux.dev%2Fx36xhzz%2Fx36xhzz.m3u8"
+          m3u_proxy=$(curl -sf -b /tmp/cookies.txt "http://127.0.0.1:8080/moontv/api/proxy?url=$mux_url")
+          echo "$m3u_proxy" | grep -q '#EXTM3U'
+          echo "$m3u_proxy" | grep -q '/moontv/api/proxy?url='
+
+          m3u_live=$(curl -sf -b /tmp/cookies.txt "http://127.0.0.1:8080/moontv/api/live/stream?url=$mux_url")
+          echo "$m3u_live" | grep -q '#EXTM3U'
+          echo "$m3u_live" | grep -q '/moontv/api/live/stream?url='
+
+          # 8. Pages return 200 and load /moontv/_next/static/
+          for route in /moontv /moontv/live /moontv/watch /moontv/about; do
+            rc=$(curl -s -b /tmp/cookies.txt -o /tmp/page.html -w "%{http_code}" "http://127.0.0.1:8080$route")
+            echo "$route -> $rc"
+            [ "$rc" = "200" ]
+            grep -q '/moontv/_next/static/' /tmp/page.html
+          done
+
+          # 9. Logout clears ltv_session cookie on Path=/moontv
+          logout_hdr=$(curl -s -D - -o /dev/null -b /tmp/cookies.txt -X DELETE http://127.0.0.1:8080/moontv/api/auth | tr -d '\r' | grep -i '^set-cookie:')
+          echo "Logout Set-Cookie: $logout_hdr"
+          echo "$logout_hdr" | grep -qi 'Path=/moontv'
+          echo "ALL LIBRETV E2E CHECKS PASSED"

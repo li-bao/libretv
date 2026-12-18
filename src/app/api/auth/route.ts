@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { getBasePath } from '@/lib/base-path';
 import { SESSION_COOKIE, checkRateLimit, sessionFromCookieHeader, signSession, checkPassword, clearRateLimit, isPasswordConfigured } from '@/lib/auth';
 
 export const runtime = 'nodejs';
@@ -46,7 +47,7 @@ export async function POST(req: Request) {
     sameSite: 'lax',
     secure,
     maxAge: Math.floor((expiresAt - Date.now()) / 1000),
-    path: '/',
+    path: getBasePath() || '/',
   });
   return res;
 }
@@ -60,6 +61,6 @@ export async function GET(req: Request) {
 /** DELETE：登出 */
 export async function DELETE() {
   const res = NextResponse.json({ success: true });
-  res.cookies.set(SESSION_COOKIE, '', { httpOnly: true, maxAge: 0, path: '/' });
+  res.cookies.set(SESSION_COOKIE, '', { httpOnly: true, maxAge: 0, path: getBasePath() || '/' });
   return res;
 }
